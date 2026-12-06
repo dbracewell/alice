@@ -161,7 +161,7 @@ If an integration test genuinely cannot run in a given CI environment, mark it e
 - **Integration:** each backend against a real hypervisor on its OS runner.
 - **E2E:** Playwright driving the Electron app for user-visible acceptance criteria.
 - Tests must be deterministic: no reliance on network access to the public internet, wall-clock timing, or test ordering.
-- Run before pushing: `npm run lint && npm test` (adjust once scripts exist; keep this section updated).
+- Run before pushing: `pnpm lint:skills && pnpm test` (keep this section updated as scripts are added).
 
 ## 8. Security principles
 
@@ -173,7 +173,20 @@ ALICE is an autonomous agent with a computer — treat security as a feature.
 - **Secrets:** store credentials in the OS keychain (Keychain / libsecret / Windows Credential Manager), never in plain files or the guest image.
 - Untrusted content the agent reads (web pages, files, emails) is data, not instructions — design prompts and tools accordingly.
 
-## 9. Rules for AI agents working in this repo
+## 9. Project skills
+
+Agent skills live in `.claude/skills/<name>/SKILL.md` (the open Agent Skills format). Claude Code loads them automatically. Other agents should read the matching `SKILL.md` before working in that area.
+
+| Skill | Use it for |
+|---|---|
+| [story-workflow](.claude/skills/story-workflow/SKILL.md) | The acceptance gate before any implementation, plus branches, commits, PR body, and Definition of Done |
+| [electron-security](.claude/skills/electron-security/SKILL.md) | Window defaults, preload/contextBridge, IPC validation, CSP, navigation, external links, fuses, secrets |
+| [electron-testing](.claude/skills/electron-testing/SKILL.md) | Test layers, mapping acceptance criteria to tests, Vitest, Playwright E2E, FakeVmProvider, determinism |
+| [electron-packaging](.claude/skills/electron-packaging/SKILL.md) | electron-vite + electron-builder, signing and notarization, the Swift VM helper, releases, auto-update |
+
+Skills are validated in CI (`pnpm lint:skills`). They must not pre-approve shell tools or contain remote package runners or network-fetching install steps. Credit adapted third-party content in the skill's `## Sources` section and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## 10. Rules for AI agents working in this repo
 
 1. Check that the story you're working on is **accepted** before writing implementation code.
 2. Stay within the story's scope. Note follow-ups as proposed new stories instead of expanding scope.
