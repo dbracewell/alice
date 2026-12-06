@@ -12,37 +12,44 @@ Core ideas:
 - **The VM is the agent's workspace.** Code execution, package installs, browsing, and builds happen inside the guest, never on the host.
 - **One app, three hypervisor backends** behind a single interface (see §3).
 
-## 2. Repository layout (target)
+## 2. Repository layout
 
-The repo is new; create structure as stories call for it, following this layout:
+Entries marked *(planned)* don't exist yet. Create them as stories call for them, following this layout:
 
 ```
 alice/
 ├── AGENTS.md
 ├── README.md
 ├── .github/
-│   ├── workflows/            # CI/CD pipelines
-│   ├── ISSUE_TEMPLATE/       # user story + bug templates
-│   └── pull_request_template.md
+│   ├── workflows/ci.yml      # CI pipeline (§6)
+│   ├── ISSUE_TEMPLATE/       # user story + bug templates (planned)
+│   └── pull_request_template.md  # (planned)
+├── .claude/skills/           # project agent skills (§9)
+├── scripts/                  # repo tooling (skill validator)
 ├── apps/
-│   └── desktop/              # Electron app
-│       ├── src/main/         # main process (Node): agent runtime, VM control, IPC
-│       ├── src/preload/      # contextBridge APIs only
-│       └── src/renderer/     # UI
-├── packages/
+│   └── desktop/              # Electron app (@alice/desktop)
+│       ├── src/main/         # main process (Node): window factory, app:// protocol, CSP, IPC handlers
+│       ├── src/preload/      # contextBridge API (window.alice) + its type (api.d.ts)
+│       ├── src/renderer/     # React UI (index.html, src/)
+│       ├── src/shared/       # IPC channel names (channels.ts) + Zod schemas (ipc-schemas.ts)
+│       ├── e2e/              # Playwright E2E tests
+│       └── out/              # electron-vite build output (git-ignored)
+├── packages/                 # (planned)
 │   ├── vm-core/              # VmProvider interface, shared types, lifecycle state machine
 │   ├── vm-apple/             # macOS: Apple Virtualization.framework (Swift helper)
 │   ├── vm-qemu/              # Linux: QEMU/KVM
 │   ├── vm-docker/            # Windows: Docker
 │   ├── agent/                # agent loop, tools, memory, permissions
 │   └── guest-agent/          # daemon that runs inside the VM/container
-├── images/                   # guest image build definitions
+├── images/                   # guest image build definitions (planned)
 └── docs/
     ├── adr/                  # Architecture Decision Records
     └── stories/              # user stories (mirror of GitHub issues; the issue's status label is authoritative)
 ```
 
-Default stack unless an accepted story/ADR says otherwise: **TypeScript (strict)**, Node LTS, Electron (current stable), npm/pnpm workspaces, Vitest for unit tests, Playwright for Electron E2E. Native macOS code is **Swift**.
+Default stack unless an accepted story/ADR says otherwise: **TypeScript 6 (strict)**, Node 26 LTS (`.nvmrc`), **pnpm** workspaces, Electron (current stable), **React** for the renderer, **Zod** for IPC validation, Vitest (+ Testing Library) for unit tests, Playwright for Electron E2E, ESLint + Prettier. Native macOS code is **Swift**. Dependency versions in `apps/` are pinned exactly.
+
+TypeScript stays on 6.x until typescript-eslint supports TypeScript 7.
 
 Build and packaging ([ADR 0001](docs/adr/0001-build-and-packaging-toolchain.md)): **electron-vite** for build and dev, **electron-builder** for packaging, signing, notarization, and installers, and **electron-updater** with GitHub Releases for auto-update. Don't introduce Electron Forge.
 
@@ -134,16 +141,17 @@ Agents must never mark a story done, close its issue, or self-approve. "Tests pa
 
 ## 6. CI/CD (GitHub Actions)
 
-Required checks on every PR:
+Required checks on every PR. Jobs not yet in `ci.yml` are added by the story that introduces what they check:
 
 | Job | Runs on | Purpose |
 |---|---|---|
-| `lint` | ubuntu | ESLint, Prettier check, `tsc --noEmit`, SwiftLint for Swift code |
+| `lint-skills` | ubuntu | Validates `.claude/skills` and tests the validator |
+| `lint` | ubuntu | ESLint, Prettier check, `tsc --noEmit`, SwiftLint for Swift code (once Swift exists) |
 | `test-unit` | ubuntu, macos, windows | Unit tests with coverage report |
 | `test-vm-apple` | macos (Apple Silicon) | `vm-apple` integration tests |
 | `test-vm-qemu` | ubuntu with KVM | `vm-qemu` integration tests |
 | `test-vm-docker` | windows | `vm-docker` integration tests |
-| `test-e2e` | all three OSes | Playwright E2E against the packaged Electron app |
+| `test-e2e` | all three OSes | Playwright E2E against the built, unpackaged app (`out/`; Linux under Xvfb) |
 | `build` | all three OSes | Package the app (unsigned on PRs) |
 | `security` | ubuntu | Dependency audit, secret scanning, CodeQL |
 
@@ -161,7 +169,13 @@ If an integration test genuinely cannot run in a given CI environment, mark it e
 - **Integration:** each backend against a real hypervisor on its OS runner.
 - **E2E:** Playwright driving the Electron app for user-visible acceptance criteria.
 - Tests must be deterministic: no reliance on network access to the public internet, wall-clock timing, or test ordering.
-- Run before pushing: `pnpm lint:skills && pnpm test` (keep this section updated as scripts are added).
+- Run before pushing (from the repo root):
+
+  ```sh
+  pnpm lint && pnpm typecheck && pnpm test && pnpm test:e2e
+  ```
+
+  Other scripts: `pnpm dev` (run the app with hot reload), `pnpm build`, `pnpm format`, `pnpm lint:skills`. Keep this list updated as scripts are added.
 
 ## 8. Security principles
 
