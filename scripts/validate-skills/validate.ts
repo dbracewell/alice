@@ -55,7 +55,7 @@ export function parseFrontmatter(source: string): Frontmatter {
   try {
     data = parseYaml(lines.slice(1, end).join('\n'));
   } catch (err) {
-    throw new Error(`invalid YAML frontmatter: ${(err as Error).message}`);
+    throw new Error(`invalid YAML frontmatter: ${(err as Error).message}`, { cause: err });
   }
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('frontmatter must be a YAML mapping');

@@ -1,6 +1,6 @@
 ---
 name: electron-packaging
-description: How ALICE is built, packaged, signed, notarized, released and auto-updated with electron-vite and electron-builder (ADR 0001). Use when editing electron.vite.config.*, electron-builder config, entitlements, fuses, the macOS Swift VM helper bundling or signing, release or CI build workflows, installers (dmg, AppImage, deb, rpm, nsis), electron-updater, or code-signing secrets.
+description: How ALICE is built, packaged, signed, notarized, released and auto-updated with electron-vite and electron-builder (ADR 0001). Use when editing electron.vite.config.mts, electron-builder config, entitlements, fuses, the macOS Swift VM helper bundling or signing, release or CI build workflows, installers (dmg, AppImage, deb, rpm, nsis), electron-updater, or code-signing secrets.
 ---
 
 # Packaging and releasing ALICE
@@ -14,7 +14,7 @@ Decision: [ADR 0001](../../../docs/adr/0001-build-and-packaging-toolchain.md). W
 
 ## Build (electron-vite)
 
-- One `electron.vite.config.ts` in `apps/desktop` with `main`, `preload` and `renderer` sections. Output goes to `out/` (`out/main`, `out/preload`, `out/renderer`), which is the input to packaging and E2E tests.
+- One `electron.vite.config.mts` in `apps/desktop` (`.mts` because the package is CommonJS: sandboxed preloads must be CommonJS) with `main`, `preload` and `renderer` sections. Output goes to `out/` (`out/main`, `out/preload`, `out/renderer`), which is the input to packaging and E2E tests.
 - Preload: `build.isolatedEntries: true` and `externalizeDeps: false`, so each sandboxed preload is a single bundle (`electron-security` §4).
 - Native Node modules are externals in the main build and are listed in `asarUnpack`.
 

@@ -26,16 +26,18 @@ webPreferences: {
 }
 ```
 
-- Create windows through one factory in `src/main` that applies these defaults, so the defaults can't be forgotten. Unit-test the factory's options.
+- Create every window with `createSecureWindow()` from `apps/desktop/src/main/window.ts`. Callers can't pass `webPreferences`, only `preload`. Its unit tests assert the defaults.
 - **Never** give a privileged preload to a window that loads remote content. If ALICE ever shows remote pages on the host, they go in a separate window with **no preload** and its own `session` partition.
 
 ## 2. Loading content
 
-- Packaged app: serve the UI over a custom protocol registered with `protocol.handle` (for example `app://alice/`) rather than `file://`. Restrict the handler to files inside the app's renderer output directory, and reject `..` path traversal.
-- Development: load the electron-vite dev server URL **only** when `!app.isPackaged`, and only from the env var electron-vite injects.
-- Set a strict Content-Security-Policy on every response (`session.webRequest.onHeadersReceived`), with a `<meta>` tag as a fallback:
-  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
-  Never use `'unsafe-eval'`. Never use `'unsafe-inline'` for scripts.
+- Production builds (packaged, and the unpackaged `out/` build that E2E uses) serve the UI over `app://alice/` (`src/main/protocol.ts`), not `file://`. The handler serves only files inside `out/renderer`, and rejects `..` traversal, raw or percent-encoded.
+- Development: load the electron-vite dev server URL **only** when `!app.isPackaged` **and** `ELECTRON_RENDERER_URL` is set (`src/main/origins.ts`). The dev origin is trusted only in that case.
+- **CSP** (`src/main/csp.ts`):
+  - The `app://` handler sets the strict `CONTENT_SECURITY_POLICY` header on every response. No `'unsafe-eval'`, no `'unsafe-inline'`, and `object-src`, `base-uri` and `frame-ancestors` set to `'none'`. Change it only to tighten it.
+  - The dev server gets `DEV_CONTENT_SECURITY_POLICY` through `session.webRequest.onHeadersReceived`. React Fast Refresh needs inline scripts and HMR needs `ws:`. It never applies when packaged, and never allows `'unsafe-eval'`.
+  - There's no `<meta>` CSP in `index.html`, because the same HTML is used in dev, where the policy has to differ. The header is the single source of truth.
+- `URL.origin` is `"null"` for `app://` URLs. Compare origins with `originOf()` from `src/main/ipc/sender.ts`.
 
 ## 3. Navigation, new windows, permissions
 
@@ -53,7 +55,8 @@ In `app.on('web-contents-created', ...)` (covering every webContents, including 
 - Expose **one** narrow, typed API object, for example `contextBridge.exposeInMainWorld('alice', api)`. Each property is a specific operation (`vm.status(id)`, `chat.send(text)`).
 - **Never** expose `ipcRenderer`, `ipcRenderer.on`, a generic `invoke(channel, ...args)`, `require`, `process`, or Node `Buffer`.
 - Event subscriptions return an unsubscribe function, and the callback receives only the data, never the `IpcRendererEvent`.
-- Sandboxed preloads can't load arbitrary Node modules. Bundle each preload into a single file with electron-vite (`build.isolatedEntries: true` and `externalizeDeps: false` for preload builds).
+- Sandboxed preloads can't load arbitrary Node modules. Bundle each preload into a single file with electron-vite (`build.isolatedEntries: true` and `externalizeDeps: false` for preload builds). Import only dependency-free modules from the preload, such as `@shared/channels`, never Zod schemas.
+- The API's type is `AliceApi` in `src/preload/api.d.ts`, and it also declares `window.alice` for the renderer. The renderer may not import `electron`, `node:*` or main-process code (ESLint enforces this).
 
 ## 5. IPC handlers (main process)
 
@@ -62,7 +65,7 @@ Follow [references/ipc-pattern.md](references/ipc-pattern.md). In short:
 1. Channel names and payload types come from one shared contract module. No string literals scattered through the code.
 2. Use `ipcMain.handle` for request and response. Avoid `sendSync`.
 3. **Validate the sender** on every handler: `event.senderFrame` must exist and its URL origin must be the app's origin.
-4. **Validate every argument** against a schema before using it. Treat it like untrusted network input: check types, lengths, enums, and path containment.
+4. **Validate every argument** with the channel's Zod schema (`src/shared/ipc-schemas.ts`) before using it. Treat it like untrusted network input: check types, lengths, enums, and path containment. Also validate the result before returning it.
 5. Return plain serializable data. Never return objects with methods or Node handles.
 6. Any handler that affects the host (files, processes, network, `shell`, clipboard) goes through the permission and audit layer.
 7. Each handler has unit tests for valid input, invalid input, and an untrusted sender.

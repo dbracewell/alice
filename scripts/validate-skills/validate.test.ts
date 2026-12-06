@@ -136,7 +136,9 @@ describe('validateSkill', () => {
 
   it('reports allowed-tools that pre-approve shell access (string form)', () => {
     const dir = skill('shell', 'name: shell\ndescription: x\nallowed-tools: Read, Bash(git:*)');
-    expect(messages(dir)).toContainEqual(expect.stringMatching(/must not pre-approve shell access \("Bash\(git:\*\)"\)/));
+    expect(messages(dir)).toContainEqual(
+      expect.stringMatching(/must not pre-approve shell access \("Bash\(git:\*\)"\)/),
+    );
   });
 
   it('reports allowed-tools that pre-approve shell access (list form)', () => {

@@ -12,7 +12,7 @@ A story is only done when every acceptance criterion is covered by an automated 
 | Layer | Tool | What it covers | Where it runs |
 |---|---|---|---|
 | Unit | Vitest | Pure logic, IPC handler bodies, contract schemas, window-factory options, `vm-core` state machine. Uses `FakeVmProvider`. | ubuntu, macOS, windows |
-| Renderer component | Vitest + DOM environment (Testing Library once the UI framework is chosen) | UI behaviour against a mocked `window.alice` | ubuntu |
+| Renderer component | Vitest (jsdom) + Testing Library | React components with a mocked `AliceApi` passed as a prop | ubuntu, macOS, windows |
 | VM integration | Vitest, real hypervisor | One suite per backend: `vm-apple`, `vm-qemu`, `vm-docker` | The matching OS runner only |
 | End-to-end | Playwright (`_electron`) | User-visible acceptance criteria through the real app, preload and IPC | All three OSes |
 
@@ -32,7 +32,9 @@ Story PRs list `AC → test file:title` for every criterion (see the `story-work
 ## Unit tests (Vitest)
 
 - Keep Electron out of the logic. Handlers validate and then delegate to plain functions, and those functions get the bulk of the tests.
-- When a module must import `electron`, mock it with `vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { isPackaged: false } }))`. Don't start Electron in unit tests.
+- Prefer passing Electron objects in as small interfaces (see `HardenableContents`, `PermissionSession` and `AppHandlerDeps` in `src/main`), so tests use plain fakes. When a module must import `electron`, mock it with `vi.mock('electron', …)` before importing the module (see `window.test.ts`). Don't start Electron in unit tests.
+- Vitest projects in `apps/desktop/vitest.config.mts`: `main` (node, `src/main` + `src/shared`) and `renderer` (jsdom, `src/renderer`). `pnpm test` enforces 80% coverage. Entry points (`src/main/index.ts`, `src/renderer/src/main.tsx`) are wiring only, so E2E covers them and they're excluded from coverage.
+- Components take their API as a prop (`<App api={window.alice} />`), so tests can pass a fake.
 - Every IPC channel needs the four cases in [the electron-security IPC pattern](../electron-security/references/ipc-pattern.md#4-tests-required-per-channel).
 - Coverage target is at least 80% of lines on new code, and higher for `vm-core`, permissions and IPC.
 
@@ -42,31 +44,38 @@ Story PRs list `AC → test file:title` for every criterion (see the `story-work
 
 - It's deterministic: state transitions happen when the test advances them, with no timers.
 - Failures can be injected, for example `isAvailable()` reporting missing KVM, `start()` rejecting, or `exec()` timing out. Test the unhappy paths, not just the happy one.
-- E2E selects it with an env var read by the main process, for example `ALICE_VM_PROVIDER=fake`. The scaffold story defines the exact name.
+- E2E selects it with an env var read by the main process, for example `ALICE_VM_PROVIDER=fake`. The story that adds `vm-core` defines the exact name and adds it to the `electronApp` fixture.
 
 ## End-to-end (Playwright)
 
-```ts
-import { _electron as electron, expect, test } from '@playwright/test';
+E2E tests live in `apps/desktop/e2e/`. Use the fixtures in `e2e/fixtures.ts`, not raw `electron.launch`:
 
-test('AC1: shows the main window', async () => {
-  const app = await electron.launch({
-    args: ['out/main/index.js'],           // electron-vite output; run the build first
-    env: { ...process.env, NODE_ENV: 'test', ALICE_VM_PROVIDER: 'fake', ALICE_USER_DATA: testDir },
-  });
-  const window = await app.firstWindow();
-  await expect(window.getByRole('main')).toBeVisible();
-  await app.close();
+| Fixture | What it gives you |
+|---|---|
+| `electronApp` | The app, launched from `apps/desktop` (so `app.getVersion()` reads its `package.json`) with a fresh `ALICE_USER_DATA` profile. `ELECTRON_RENDERER_URL` and `ELECTRON_RUN_AS_NODE` are removed from the environment. A trace is saved when a test fails. |
+| `mainWindow` | The first window, after `domcontentloaded`. It's called `mainWindow`, not `window`, so it doesn't shadow the browser's `window` inside `evaluate` callbacks. |
+| `userDataDir` | The temporary profile directory, deleted afterwards. |
+| `tripwire` | A local HTTP server that records requests. Use it to prove that navigation or `window.open` is blocked. |
+
+```ts
+import { expect, test } from './fixtures';
+
+test('AC1: shows the main window', async ({ electronApp, mainWindow }) => {
+  await expect(mainWindow.getByRole('heading', { name: 'ALICE' })).toBeVisible();
+  expect(electronApp.windows()).toHaveLength(1);
 });
 ```
 
+- Run with `pnpm test:e2e`, which builds first. E2E runs against the **unpackaged** build in `out/`, loaded over `app://alice` exactly as in production.
 - Playwright's Electron support is **experimental** and needs Electron 21 or later. Pin the Playwright version.
-- **Fuse conflict:** Playwright needs the `EnableNodeCliInspectArguments` fuse **on**, but release builds turn it **off** (see `electron-security` §7). PR E2E tests therefore run against the **unpackaged** build (`out/main/index.js`). Packaged-app smoke tests are handled in the packaging story. Never weaken release fuses to make tests pass.
-- Give every test a fresh user-data directory: the main process reads `ALICE_USER_DATA` and calls `app.setPath('userData', …)`. No state is shared between tests.
-- Stub native dialogs in the main process with `app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) })`.
-- Use locators by role or label, and web-first assertions (`expect(...).toBeVisible()`). No `waitForTimeout`.
-- On Linux CI, run under `xvfb-run`.
-- Turn on traces and screenshots for failures (`trace: 'retain-on-failure'`) and upload them as CI artifacts.
+- **Fuse conflict:** Playwright needs the `EnableNodeCliInspectArguments` fuse **on**, but release builds turn it **off** (`electron-security` §7). So packaged apps are covered by a launch smoke test in the packaging story, not by Playwright. Never weaken release fuses to make tests pass.
+- **`evaluate()` bypasses the CSP eval check.** To test the CSP, trigger string-to-code from page code (for example `setTimeout('code', 0)`) and listen for `securitypolicyviolation` events (see `e2e/app.spec.ts`).
+- **Blocked navigations look pending forever** to Playwright's `Page`. After a blocked navigation, read the URL from the main process (`webContents.getURL()`) instead of using page locators.
+- **Proving something does *not* happen** is the only allowed bounded wait: point it at the `tripwire` server, wait briefly (`waitForURL` / `waitForEvent` that must time out), and assert that the tripwire recorded no requests. Check that such tests really fail when the protection is removed.
+- Read main-process state with `electronApp.evaluate(({ app, BrowserWindow }) => …)`. Stub native dialogs the same way, for example `dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })`.
+- Use locators by role or label, and web-first assertions (`expect(...).toBeVisible()`, `expect.poll`). No `waitForTimeout`.
+- **Linux CI:** run under `xvfb-run -a`, and allow the Chromium sandbox with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (Ubuntu 24.04+). Never use `--no-sandbox`.
+- On failure, CI uploads `apps/desktop/test-results/` (traces) and `playwright-report/`.
 
 ## VM backend integration tests
 
@@ -83,14 +92,17 @@ test('AC1: shows the main window', async () => {
 
 ## Commands
 
+From the repo root:
+
 ```sh
-pnpm test                          # all Vitest suites
-pnpm vitest run path/to/file       # one file
-pnpm exec playwright test          # E2E (after the build)
-pnpm lint:skills                   # validate project skills
+pnpm test                                              # all Vitest suites (+ coverage for apps/desktop)
+pnpm test:e2e                                          # build, then Playwright E2E
+pnpm --filter @alice/desktop exec vitest run src/main/protocol.test.ts   # one file
+pnpm --filter @alice/desktop exec playwright test -g "AC5"              # E2E by title
+pnpm lint:skills                                       # validate project skills
 ```
 
-Update this section when the scaffold story adds or renames scripts.
+Update this section when scripts are added or renamed.
 
 ## Sources
 

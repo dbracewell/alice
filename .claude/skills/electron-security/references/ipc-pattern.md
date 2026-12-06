@@ -1,83 +1,79 @@
 # IPC pattern
 
-This is the reference shape for a typed, validated IPC channel. Back to [SKILL.md](../SKILL.md).
+This is the shape every IPC channel follows. The live example is `app:getVersion` in `apps/desktop`. Back to [SKILL.md](../SKILL.md).
 
-The schema library below is **Zod**, the proposed default. Adding it is a dependency decision, so justify it in the PR that first introduces it (AGENTS.md §10.4). Any validator with equivalent guarantees is acceptable.
+To add a channel, change these four files and add the tests in §5.
 
-## 1. Contract (shared, no Electron imports)
+## 1. Channel name (`src/shared/channels.ts`, dependency-free)
 
 ```ts
-// packages/agent/src/ipc/contract.ts  (or apps/desktop/src/shared/ipc.ts)
-import { z } from 'zod';
-
-export const VmStatusRequest = z.object({ id: z.string().uuid() });
-export type VmStatusRequest = z.infer<typeof VmStatusRequest>;
-
-export type VmStatus = { id: string; state: 'stopped' | 'starting' | 'running' | 'error' };
-
-export const Channels = {
-  vmStatus: 'vm:status',
+export const IpcChannels = {
+  appGetVersion: 'app:getVersion',
+  vmStatus: 'vm:status', // new
 } as const;
 ```
 
-## 2. Main-process handler
+The sandboxed preload imports this file, so it must stay free of dependencies.
+
+## 2. Schemas (`src/shared/ipc-schemas.ts`, Zod, main process only)
 
 ```ts
-// apps/desktop/src/main/ipc/vm.ts
-import { ipcMain, type IpcMainInvokeEvent } from 'electron';
-import { Channels, VmStatusRequest, type VmStatus } from '../../shared/ipc';
+export const IpcSchemas = {
+  [IpcChannels.appGetVersion]: { args: z.tuple([]), result: z.string().min(1) },
+  [IpcChannels.vmStatus]: {
+    args: z.tuple([z.object({ id: z.uuid() }).strict()]),
+    result: z.object({ id: z.uuid(), state: z.enum(['stopped', 'starting', 'running', 'error']) }),
+  },
+} as const;
+```
 
-const APP_ORIGIN = 'app://alice';
+`args` is a **tuple** of the handler's arguments, so extra or missing arguments are rejected. Use `.strict()` objects so unknown keys are rejected too.
 
-export function assertTrustedSender(event: IpcMainInvokeEvent): void {
-  const url = event.senderFrame?.url;
-  if (!url) throw new Error('IPC rejected: no sender frame');
-  const origin = new URL(url).origin;
-  const devOrigin = process.env['ELECTRON_RENDERER_URL'] && new URL(process.env['ELECTRON_RENDERER_URL']).origin;
-  if (origin !== APP_ORIGIN && origin !== devOrigin) {
-    throw new Error(`IPC rejected: untrusted origin ${origin}`);
-  }
-}
+## 3. Handler (`src/main/ipc/<area>.ts`)
 
-export function registerVmHandlers(vm: { status(id: string): Promise<VmStatus> }): void {
-  ipcMain.handle(Channels.vmStatus, async (event, raw: unknown): Promise<VmStatus> => {
-    assertTrustedSender(event);
-    const { id } = VmStatusRequest.parse(raw); // throws on bad input
-    return vm.status(id);
+```ts
+export function registerVmHandlers({ ipcMain, vm, allowedOrigins }: VmHandlerDeps): void {
+  const channel = IpcChannels.vmStatus;
+  const schema = IpcSchemas[channel];
+  ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<IpcResult<typeof channel>> => {
+    assertTrustedSender(event, allowedOrigins); // 1. who is asking
+    const [{ id }] = schema.args.parse(args); // 2. what they sent
+    return schema.result.parse(await vm.status(id)); // 3. what we return
   });
 }
 ```
 
-Notes:
-- Accept the dev-server origin only when `!app.isPackaged`. In the real code, put that check in the same place as `assertTrustedSender`.
-- Keep handlers thin: validate, then delegate to a plain, testable function that has no Electron imports.
+- Take dependencies as parameters (`ipcMain`, services, `allowedOrigins`), so tests can pass fakes. Register in `src/main/index.ts`.
+- `allowedOrigins` comes from `trustedOrigins()`: `app://alice`, plus the dev server only when unpackaged.
+- Host-affecting work goes through the permission and audit layer, never directly.
 
-## 3. Preload
+## 4. Preload API (`src/preload/api.d.ts` + `src/preload/index.ts`)
 
 ```ts
-// apps/desktop/src/preload/index.ts
-import { contextBridge, ipcRenderer } from 'electron';
-import { Channels, type VmStatus } from '../shared/ipc';
+// api.d.ts
+export interface AliceApi {
+  readonly app: { getVersion(): Promise<string> };
+  readonly vm: { status(id: string): Promise<VmStatus> };
+}
 
-const api = {
-  vm: {
-    status: (id: string): Promise<VmStatus> => ipcRenderer.invoke(Channels.vmStatus, { id }),
-  },
-} as const;
-
+// index.ts
+const api: AliceApi = {
+  app: { getVersion: () => ipcRenderer.invoke(IpcChannels.appGetVersion) as Promise<string> },
+  vm: { status: (id) => ipcRenderer.invoke(IpcChannels.vmStatus, { id }) as Promise<VmStatus> },
+};
 contextBridge.exposeInMainWorld('alice', api);
-export type AliceApi = typeof api;
 ```
 
-The renderer declares `window.alice: AliceApi` in a `.d.ts` file. It never imports `electron`.
+Put shared result types (such as `VmStatus`) in a dependency-free file under `src/shared/`, so the preload and renderer can import them.
 
-## 4. Tests required per channel
+## 5. Tests required per channel
 
-| Case | Expectation |
-|---|---|
-| Valid sender and valid input | Delegates and returns the result |
-| Valid sender and malformed input (wrong type, extra fields, oversized strings) | Rejects; the delegate is not called |
-| Untrusted origin / missing `senderFrame` | Rejects; the delegate is not called |
-| Delegate throws | The error propagates without leaking secrets or stack traces with host paths to the renderer |
+| Case | Where | Expectation |
+|---|---|---|
+| Trusted sender, valid input | unit | Delegates and returns the result |
+| Untrusted origin; missing `senderFrame` | unit | Rejects; the delegate is not called |
+| Malformed input (wrong type, extra argument, unknown key, oversized string) | unit | Throws `ZodError`; the delegate is not called |
+| Delegate returns an invalid result or throws | unit | Rejects without leaking secrets or host paths |
+| Preload shape | E2E | `Object.keys(window.alice…)` matches the API exactly (update the AC6 test) |
 
-Unit-test `assertTrustedSender` and the handler body with a fake `IpcMainInvokeEvent`. Cover the preload with E2E tests.
+See `src/main/ipc/app.test.ts` and `e2e/app.spec.ts` for the live versions.
