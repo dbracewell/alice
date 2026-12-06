@@ -1,6 +1,6 @@
 # Story 0001: Project agent skills for Electron development
 
-- **Status:** `status: draft` (awaiting human acceptance; do not start implementation)
+- **Status:** see [issue #1](https://github.com/dbracewell/alice/issues/1) (authoritative). Accepted by the project owner on 2026-12-05.
 - **Type:** Enablement / developer experience
 - **Related:** [ADR 0001](../adr/0001-build-and-packaging-toolchain.md), AGENTS.md §4 and §8
 
@@ -38,5 +38,5 @@ As **the ALICE developer working with AI coding agents**, I want **project-local
 
 - **Prerequisite:** the GitHub repo is initialized and pushed, with `main` protected. If CI doesn't exist yet, this story adds the first workflow file (`.github/workflows/ci.yml` with the `lint-skills` job only).
 - Validator language: proposed TypeScript run with Node (to match the stack), using Vitest for its tests. This may require a minimal root `package.json`.
-- The skills must describe conventions that the scaffold story will then implement. If the scaffold story changes a convention, it updates the matching skill in the same PR (AGENTS.md §9.8).
+- The skills must describe conventions that the scaffold story will then implement. If the scaffold story changes a convention, it updates the matching skill in the same PR (AGENTS.md §10.8).
 - Starting points to adapt (review before copying): TerminalSkills/skills `electron` (security rules; Apache-2.0), DeveYou/electron-desktop-architecture-skill (structure; MIT), jwynia/agent-skills `electron-best-practices` (Playwright testing).
