@@ -39,10 +39,12 @@ alice/
 ├── images/                   # guest image build definitions
 └── docs/
     ├── adr/                  # Architecture Decision Records
-    └── stories/              # accepted user stories (optional mirror of GitHub issues)
+    └── stories/              # user stories (mirror of GitHub issues; the issue's status label is authoritative)
 ```
 
 Default stack unless an accepted story/ADR says otherwise: **TypeScript (strict)**, Node LTS, Electron (current stable), npm/pnpm workspaces, Vitest for unit tests, Playwright for Electron E2E. Native macOS code is **Swift**.
+
+Build and packaging ([ADR 0001](docs/adr/0001-build-and-packaging-toolchain.md)): **electron-vite** for build and dev, **electron-builder** for packaging, signing, notarization, and installers, and **electron-updater** with GitHub Releases for auto-update. Don't introduce Electron Forge.
 
 ## 3. Virtualization
 
